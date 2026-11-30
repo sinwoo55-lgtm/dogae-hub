@@ -34,3 +34,16 @@ test('번호는 임의 솔트와 함께 저장하고 올바른 번호만 검증�
   assert.equal(verifyPin('0031',{}),false);
   assert.equal(grantId(' 교사 ','key'),grantId('교사','key'));
 });
+
+test('existing and legacy notices allow delegated edits and deletes with no ownership requirement', async () => {
+ const {mayWriteDashboardNotice} = await import('../lib/delegated-access.js');
+ const notice = {id:'notice',author:'original author',isNotice:true}, legacy = {id:'legacy',author:'another author'}, ordinary = {start:'2026-11-30'};
+ const check=(existing,next,admin=false,granted=false)=>mayWriteDashboardNotice({scoped:true,existing,next,fullAdmin:()=>admin,authorized:()=>granted});
+ assert.equal(await check(notice,{...notice,title:'updated'},false,true),true);
+ assert.equal(await check(legacy,undefined,false,true),true);
+ assert.equal(await check(notice,undefined),false);
+ assert.equal(await check(notice,ordinary,false,true),false);
+ assert.equal(await check(ordinary,notice,false,true),false);
+ assert.equal(await check(notice,ordinary,true),true);
+ assert.equal(await check(ordinary,undefined),true);
+});

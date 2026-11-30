@@ -6,7 +6,7 @@ import desktopAccessHandler from '../lib/desktop-access-handler.js';
 import delegatedHandler from '../lib/delegated-handler.js';
 import {desktopAdminAccess} from '../lib/desktop-admin.js';
 import {authorizedDelegate} from '../lib/delegated-handler.js';
-import {delegatedDashboardMenu} from '../lib/delegated-access.js';
+import {delegatedDashboardMenu,mayWriteDashboardNotice} from '../lib/delegated-access.js';
 import {createDistributionHandler} from '../lib/desktop-distribution-store.js';
 import { FieldValue } from 'firebase-admin/firestore';
 import { db, firebaseProjectId } from '../lib/firebase-admin.js';
@@ -246,9 +246,17 @@ export default async function handler(req, res) {
 
     const { action, id, ids, data, confirmation } = req.body || {};
     const scopedMenu = delegatedDashboardMenu(action,data);
-    if (scopedMenu && (req.headers['x-dogae-scoped-client'] || req.headers['x-dogae-delegated'])) {
-      const fullAdmin=await desktopAdminAccess(req.headers);
-      if (!fullAdmin && (!await authorizedDelegate(req.headers,scopedMenu) || (scopedMenu==='calendarNotice' && id))) return res.status(403).json({error:'해당 기능의 관리자 인증이 필요합니다.'});
+    const scoped = Boolean(req.headers['x-dogae-scoped-client'] || req.headers['x-dogae-delegated']);
+    const permissionError = '해당 기능의 관리자 인증이 필요합니다.';
+    if (scoped && scopedMenu && scopedMenu !== 'calendarNotice' && !await desktopAdminAccess(req.headers) && !await authorizedDelegate(req.headers, scopedMenu)) {
+      return res.status(403).json({error:permissionError});
+    }
+    let adminCheck, noticeCheck;
+    async function requireNoticeWrite(existing, next) {
+      const allowed = await mayWriteDashboardNotice({scoped, existing, next,
+        fullAdmin: () => adminCheck ??= desktopAdminAccess(req.headers),
+        authorized: () => noticeCheck ??= authorizedDelegate(req.headers, 'calendarNotice')});
+      if (!allowed) throw Object.assign(Error(permissionError), {code:'dashboard-notice-denied'});
     }
     if (action === 'backup:restore') {
       if (confirmation !== id) return res.status(400).json({ error: '대상 백업 ID를 다시 정확히 입력해야 합니다.' });
@@ -263,6 +271,7 @@ export default async function handler(req, res) {
       await db.runTransaction(async (tx) => {
         const [existing, version] = await Promise.all([id && validId(id) ? tx.get(ref) : Promise.resolve(null), tx.get(SCHEDULE_VERSION)]);
         if (existing && !existing.exists) throw new Error('일정을 찾을 수 없습니다.');
+        await requireNoticeWrite(existing?.data(), next);
         const stored = existing ? { ...existing.data(), ...next } : { ...next, createdAt: new Date().toLocaleDateString('ko-KR'), newUntil: Date.now() + (24 * 60 * 60 * 1000), ts: new Date().toISOString() };
         tx.set(ref, { ...stored, ts: FieldValue.serverTimestamp() });
         recordScheduleChanges(tx, version, [changedPost(ref.id, stored)]);
@@ -275,6 +284,7 @@ export default async function handler(req, res) {
       await db.runTransaction(async (tx) => {
         const source = POSTS.doc(id); const [snap, version] = await Promise.all([tx.get(source), tx.get(SCHEDULE_VERSION)]);
         if (!snap.exists) throw new Error('일정을 찾을 수 없습니다.');
+        await requireNoticeWrite(snap.data());
         const deletedAt = Date.now();
         tx.set(POST_TRASH.doc(), { ...snap.data(), deletedAt, expiresAt: deletedAt + (14 * 24 * 60 * 60 * 1000), origId: id });
         tx.delete(source);
@@ -293,6 +303,10 @@ export default async function handler(req, res) {
     } else if (action === 'post:delete-many' && Array.isArray(ids) && ids.length <= 100 && ids.every(validId)) {
       await db.runTransaction(async (tx) => {
         const version = await tx.get(SCHEDULE_VERSION);
+        if (scoped) {
+          const targets = await Promise.all(ids.map(postId => tx.get(POSTS.doc(postId))));
+          for (const target of targets) await requireNoticeWrite(target.data());
+        }
         ids.forEach((postId) => tx.delete(POSTS.doc(postId)));
         recordScheduleChanges(tx, version, ids.map((postId) => ({ type: 'delete', id: postId })));
       });
@@ -350,6 +364,7 @@ export default async function handler(req, res) {
 
     return snapshot(res);
   } catch (error) {
+    if (error.code === 'dashboard-notice-denied') return res.status(403).json({error:error.message});
     console.error('dashboard API error', error);
     if (req.method === 'POST' && error?.code === 'restore-in-progress') return res.status(409).json({ error: error.message });
     if (req.method === 'POST' && req.body?.action === 'backup:restore') return res.status(500).json({ error: '복원 중 실패했습니다. 복원 직전 안전 백업을 확인하세요.', recoveryBackupId: error?.safetyBackupId || null });
