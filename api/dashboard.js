@@ -65,13 +65,14 @@ function postData(value) {
   const start = date(value.start ?? '');
   const end = date(value.end ?? '');
   const isNotice = value.isNotice === true;
+  if (value.color !== undefined && (typeof value.color !== 'string' || (value.color !== '' && !/^#[0-9a-f]{6}$/i.test(value.color)))) return null;
   const rawParticipants = value.participants === undefined ? [] : value.participants;
   if (!Array.isArray(rawParticipants) || rawParticipants.length > 500) return null;
   const participants = [...new Set(rawParticipants.filter(validParticipantId))];
   if (!author || !title || content === null || link === null || dept === null || start === null || end === null) return null;
   if (link && !/^https?:\/\//i.test(link)) return null;
   if (start && end && start > end) return null;
-  return { author, title, content, link, dept, isNotice, start, end, participants, deadline: end || start || '', realtimeUntil: isNotice ? '9999-12-31' : (end || start || '') };
+  return { author, title, content, link, dept, ...(value.color !== undefined ? {color:value.color.toUpperCase()} : {}), isNotice, start, end, participants, deadline: end || start || '', realtimeUntil: isNotice ? '9999-12-31' : (end || start || '') };
 }
 
 function linkData(value) {
